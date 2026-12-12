@@ -1,44 +1,55 @@
-// _base 첫 화면 견본: 소유자 설정(공지·영업시간)을 읽어 보여 주고, 문의를 서버에 저장한다. 새 템플릿은 통째로 바꾼다.
-import { useState, type FormEvent } from "react";
-import { content, settings } from "../content";
-import { api } from "../lib/api";
-import { usePublicSettings } from "../lib/data";
-import { describeSetting } from "../lib/settings";
-
-export default function Home() {
-  const s = usePublicSettings(settings);
-  const [sent, setSent] = useState<{ code?: string; error?: string; busy?: boolean }>({});
-  async function submit(e: FormEvent<HTMLFormElement>) {
-    e.preventDefault();
-    const form = e.currentTarget;
-    setSent({ busy: true });
-    try {
-      const r = await api<{ code: string }>("/api/inquiries", { method: "POST", body: JSON.stringify(Object.fromEntries(new FormData(form))) });
-      form.reset();
-      setSent({ code: r.code });
-    } catch (err) { setSent({ error: (err as Error).message }); }
-  }
-  return (
-    <main className="mx-auto grid max-w-xl gap-8 px-gutter py-12">
-      {s.notice && <p className="rounded-control bg-ground-2 px-4 py-2 text-step--1" role="note">{s.notice}</p>}
-      <header>
-        <h1 className="font-display text-step-4 font-semibold leading-heading tracking-heading">{content.title}</h1>
-        <p className="mt-2 text-ink-2">
-          {describeSetting(settings.hours, s.hours)} · {describeSetting(settings.closed, s.closed)} 휴무
-          {!s.open && " · 지금은 온라인 접수를 잠시 멈췄어요"}
-        </p>
-      </header>
-      {sent.code ? (
-        <p className="rounded-card border border-ok/30 bg-ok/10 p-5" role="status">문의를 보냈어요. 접수 번호 <b className="font-mono">{sent.code}</b></p>
-      ) : (
-        <form onSubmit={submit} className="grid gap-4">
-          <label className="grid gap-1.5"><span className="font-medium">이름</span><input name="name" required autoComplete="name" className="px-3" /></label>
-          <label className="grid gap-1.5"><span className="font-medium">연락처</span><input name="contact" required placeholder="010-0000-0000" className="px-3" /></label>
-          <label className="grid gap-1.5"><span className="font-medium">문의 내용</span><textarea name="message" required rows={4} className="px-3 py-2" /></label>
-          {sent.error && <p className="text-step--1 text-danger" role="alert">{sent.error}</p>}
-          <button disabled={sent.busy || !s.open} className="h-control rounded-control bg-accent font-medium text-on-accent hover:opacity-90 disabled:opacity-50">{sent.busy ? "보내는 중…" : "문의 보내기"}</button>
-        </form>
-      )}
-    </main>
-  );
+import {useCallback,useEffect,useRef,useState} from 'react';
+import {start,initial,weathers,NEST_COST,type GameEvent,type Stats} from '../game';
+import {Icon} from '../icons';
+import '../game.css';
+type Panel='pause'|null;
+type Toast={id:number,text:string,kind:GameEvent['kind']};
+const dirs=['북','북동','동','남동','남','남서','서','북서'],letters=['N','NE','E','SE','S','SW','W','NW'];
+const tape=Array.from({length:72},(_,i)=>{const deg=((i-24)*15+360)%360;return <span key={i} className={deg%90===0?'major':deg%45===0?'mid':''}>{deg%45===0?letters[deg/45]:deg%30===0?deg:''}</span>});
+const big=new Set(['spotted','lost','flood','water']);
+function Game({onRestart}:{onRestart:()=>void}){const canvas=useRef<HTMLCanvasElement>(null),mini=useRef<HTMLCanvasElement>(null),spare=useRef<HTMLCanvasElement>(null),game=useRef<ReturnType<typeof start>|null>(null),dlg=useRef<HTMLDialogElement>(null),audio=useRef<AudioContext|null>(null),soundRef=useRef(false);
+ const [loaded,setLoaded]=useState(false),[soft,setSoft]=useState(false),[attempt,retry]=useState(0);
+ const [s,stats]=useState<Stats>(initial),[panel,open]=useState<Panel>(null),[sound,soundOn]=useState(false),[err,error]=useState(false),[stick,setStick]=useState([0,0]),[boost,setBoost]=useState(false),[toasts,setToasts]=useState<Toast[]>([]);
+ const beep=useCallback((kind:GameEvent['kind'])=>{const a=audio.current;if(!soundRef.current||!a||a.state!=='running')return;const t=a.currentTime,tone=(f:number,at:number,len:number,type:OscillatorType='sine',vol=.05)=>{const o=a.createOscillator(),g=a.createGain();o.type=type;o.frequency.setValueAtTime(f,t+at);g.gain.setValueAtTime(vol,t+at);g.gain.exponentialRampToValueAtTime(.0001,t+at+len);o.connect(g);g.connect(a.destination);o.start(t+at);o.stop(t+at+len)};
+  if(kind==='spotted'){tone(880,0,.18,'square',.04);tone(660,.2,.25,'square',.04)}else if(kind==='lost'){tone(520,0,.15);tone(780,.15,.25)}else if(kind==='eat'){tone(700,0,.08);tone(1050,.08,.1)}else if(kind==='branch'||kind==='chew'){tone(180,0,.08,'sawtooth',.05)}else if(kind==='nest'){tone(520,0,.12);tone(660,.12,.12);tone(880,.24,.2)}else if(kind==='shot'){const b=a.createBuffer(1,a.sampleRate*.5,a.sampleRate),d=b.getChannelData(0);for(let i=0;i<d.length;i++)d[i]=(Math.random()*2-1)*Math.exp(-i/(a.sampleRate*.07));const src=a.createBufferSource(),g=a.createGain();g.gain.value=.5;src.buffer=b;src.connect(g);g.connect(a.destination);src.start()}else if(kind==='hunter'||kind==='flood'||kind==='water')tone(300,0,.3,'triangle',.05)},[]);
+ const notify=useCallback((e:GameEvent)=>{beep(e.kind);if(e.kind==='shot')return;const id=Math.random();setToasts(list=>[...list.filter(x=>big.has(e.kind)?!big.has(x.kind):x.kind!==e.kind).slice(-2),{id,...e}]);setTimeout(()=>setToasts(list=>list.filter(x=>x.id!==id)),big.has(e.kind)?2600:2200)},[beep]);
+ useEffect(()=>{let session:ReturnType<typeof start>|null=null;error(false);const id=requestAnimationFrame(()=>{try{session=start(canvas.current!,stats,notify,()=>mini.current,spare.current!,setSoft,attempt>0);game.current=session;setLoaded(true);if(import.meta.env.DEV)(window as any).__chicken=session}catch(e){console.error(e);error(true)}});return()=>{cancelAnimationFrame(id);session?.dispose();game.current=null}},[notify,attempt]);
+ useEffect(()=>{if(game.current){game.current.control.paused=!!panel;game.current.reset()}if(panel&&!dlg.current?.open)dlg.current?.showModal();if(!panel&&dlg.current?.open)dlg.current.close();setStick([0,0]);setBoost(false)},[panel]);
+ useEffect(()=>{const listener=(e:KeyboardEvent)=>{if(loaded&&!s.dead&&e.code==='Escape'&&!dlg.current?.open){e.preventDefault();open('pause')}};window.addEventListener('keydown',listener);return()=>window.removeEventListener('keydown',listener)},[loaded,s.dead]);
+ useEffect(()=>{soundRef.current=sound&&!panel;if(!sound){void audio.current?.close();audio.current=null;return}if(!audio.current)audio.current=new AudioContext();void audio.current.resume();if(panel)return;const a=audio.current;function chirp(){if(a.state!=='running')return;const t=a.currentTime;for(let i=0;i<2;i++){const o=a.createOscillator(),g=a.createGain();o.frequency.setValueAtTime(1650+Math.random()*600,t+i*.17);o.frequency.exponentialRampToValueAtTime(3150,t+i*.17+.105);g.gain.setValueAtTime(.0001,t+i*.17);g.gain.exponentialRampToValueAtTime(.033,t+i*.17+.025);g.gain.exponentialRampToValueAtTime(.0001,t+i*.17+.135);o.connect(g);g.connect(a.destination);o.start(t+i*.17);o.stop(t+i*.17+.14)}}const timer=setInterval(chirp,2700);return()=>clearInterval(timer)},[sound,panel]);
+ useEffect(()=>()=>{void audio.current?.close()},[]);
+ useEffect(()=>{if(!s.dead)return;const k=(e:KeyboardEvent)=>{if(e.code==='Enter')onRestart()};window.addEventListener('keydown',k);return()=>window.removeEventListener('keydown',k)},[s.dead,onRestart]);
+ const minutes=Math.floor(510+s.seconds*2.4),h=Math.floor(minutes/60)%24,clock=`${String(h).padStart(2,'0')}:${String(minutes%60).padStart(2,'0')}`,day=Math.floor(minutes/1440)+1,night=h<6||h>=19;
+ const press=(b:boolean)=>{if(game.current)game.current.control.sprint=b;setBoost(b)};
+ function joy(e:React.PointerEvent<HTMLElement>){const el=e.currentTarget;if(e.type==='pointerdown')el.setPointerCapture(e.pointerId);if(!el.hasPointerCapture(e.pointerId))return;const rect=el.getBoundingClientRect(),dx=e.clientX-rect.left-rect.width/2,dy=e.clientY-rect.top-rect.height/2,d=Math.max(1,Math.hypot(dx,dy)/29);setStick([dx/d,dy/d]);if(game.current){game.current.control.stickX=dx/d/29;game.current.control.stickY=dy/d/29}}
+ const stopJoy=()=>{setStick([0,0]);if(game.current){game.current.control.stickX=0;game.current.control.stickY=0}};
+ const heading=(Math.round(-s.yaw*180/Math.PI)%360+360)%360,dir=Math.round(heading/45)%8,offset=((-s.yaw*180/Math.PI)%360+360)%360;
+ const hu=s.hunter,rel=((hu.bearing*180/Math.PI-offset)%360+540)%360-180,alert=hu.state==='alert';
+ const hint=s.inWater?'높은 곳으로 올라가세요':s.hint?`물기 · ${s.hint}`:s.inNest?`내 둥지 · 엮은 재료 ${s.nestStrength}개`:'';
+ const act=(fn:'jump'|'bite'|'nest')=>(e:React.PointerEvent|React.MouseEvent)=>{e.preventDefault();game.current?.control[fn]()};
+ return <main className={`chicken-game${s.dead?' dead':''}${alert?' alert':''}`}><canvas ref={canvas} tabIndex={0} aria-label="3D 숲속 암탉. 방향키로 이동, Shift 달리기, Space 점프, F 물기, B 둥지 짓기."/>
+  <canvas ref={spare} className="spare" aria-hidden="true" hidden={!soft}/>
+  {alert&&<div className="vignette" style={{opacity:.35+hu.meter*.65}}/>}
+  <div className="hud top-left"><span className="clock">{clock}</span><span>{day}일차 · {night?'밤':h<12?'아침':h<17?'낮':'저녁'}</span><span className="weather"><Icon size={14} name={s.weather?'cloud':night?'moon':'sun'}/>{weathers[s.weather]}{s.flood&&<b className="flood">홍수</b>}</span>
+   <div className="hp" role="meter" aria-label="체력" aria-valuenow={Math.round(s.health)} aria-valuemin={0} aria-valuemax={100}><Icon name="heart" size={13}/><div className="bar"><i className={s.health<30?'low':''} style={{width:`${s.health}%`}}/></div><span>{Math.ceil(s.health)}</span></div>
+   <span className="twigs"><Icon name="twig" size={13}/>가지 {s.branches}{s.wood>0&&<> · 조각 {s.wood}</>}</span></div>
+  <div className="heading" aria-label={`방향 ${dirs[dir]} ${heading}도`}><div className="tape-window"><div className="tape" style={{transform:`translateX(${-offset/15*44}px)`}}>{tape}</div><i/>{hu.state!=='none'&&<em className={`hunter-mark${Math.abs(rel)>52?' edge':''}`} style={{left:`calc(50% + ${Math.max(-52,Math.min(52,rel))/15*44}px)`}} aria-hidden/>}</div><b>{dirs[dir]} {heading}°</b>
+   {hu.state!=='none'&&<div className={`hunter-info${alert?' on':''}`}><Icon name="eye" size={13}/>{alert?'사냥꾼이 쫓아와요':'사냥꾼이 근처에 있어요'} · {Math.round(hu.dist)}m{alert&&<div className="meter"><i style={{width:`${Math.min(100,hu.meter*100)}%`}}/></div>}</div>}
+   <div className="toasts" aria-live="polite">{toasts.map(x=><div key={x.id} className={`toast ${x.kind}`}>{x.text}</div>)}</div></div>
+  <div className="hud top-right"><div className="mini" role="img" aria-label="현재 위치와 가까운 숲 지도"><canvas ref={mini} width={256} height={256}/><b aria-hidden="true">N</b></div><div className="tools"><button aria-label={sound?'소리 끄기':'소리 켜기'} onClick={()=>soundOn(!sound)}><Icon size={16} name={sound?'sound':'mute'}/></button><button aria-label="일시정지" onClick={()=>open('pause')}><Icon size={16} name="pause"/></button></div></div>
+  <div className="hud place"><Icon name="pin" size={12}/>{s.region}<em>{s.fps>0?`${s.fps} fps`:''}{soft?' · 가벼운 화면':''}</em></div>
+  {hint&&!s.dead&&<div className="hint">{hint}</div>}
+  <div className="joy" role="group" aria-label="이동 조이스틱" onPointerDown={joy} onPointerMove={joy} onPointerUp={stopJoy} onPointerCancel={stopJoy} onLostPointerCapture={stopJoy}><span style={{transform:`translate(${stick[0]}px,${stick[1]}px)`}}/></div>
+  <div className="actions">
+   <button className="act" onPointerDown={act('jump')} onClick={e=>{if(e.detail===0)game.current?.control.jump()}} aria-label="점프"><Icon name="jump" size={20}/><span>점프<kbd>Space</kbd></span></button>
+   <button className={`act${s.hint?' ready':''}`} onPointerDown={act('bite')} onClick={e=>{if(e.detail===0)game.current?.control.bite()}} aria-label="물기"><Icon name="beak" size={20}/><span>물기<kbd>F</kbd></span></button>
+   <button className={`act${(s.nestStrength?s.branches+s.wood>0:s.branches>=NEST_COST)?' ready':''}`} onPointerDown={act('nest')} onClick={e=>{if(e.detail===0)game.current?.control.nest()}} aria-label={s.nestStrength?'재료 보태기':`둥지 짓기, 가지 ${s.branches}개 보유`}><Icon name="nest" size={20}/><span>{s.nestStrength?'재료 보태기':`둥지 ${Math.min(s.branches,NEST_COST)}/5`}<kbd>B</kbd></span></button>
+   <button className={`run${boost||s.running?' fast':''}`} aria-label="달리기 누르기" onPointerDown={e=>{e.currentTarget.setPointerCapture(e.pointerId);press(true)}} onLostPointerCapture={()=>press(false)} onPointerUp={()=>press(false)} onPointerCancel={()=>press(false)} onKeyDown={e=>{if(e.key===' '||e.key==='Enter')press(true)}} onKeyUp={()=>press(false)}><Icon name="run" size={28}/></button>
+  </div>
+  {s.dead&&<><div className="desat"/><div className="desat"/></>}{s.dead&&<div className="wasted" role="alertdialog" aria-label="WASTED"><div className="band"><h2>WASTED</h2><p>{s.dead}</p></div><button onClick={onRestart} autoFocus>다시 시작<kbd>Enter</kbd></button></div>}
+  {!loaded&&<div className="opening" role="status"><Icon name="forest" size={38}/><strong>햇살솔 숲</strong>{err?<><span>숲을 여는 도중 화면이 멈췄어요.</span><button className="resume" onClick={()=>retry(n=>n+1)}>가벼운 화면으로 시작</button></>:<span>가까운 오솔길을 그리는 중이에요</span>}</div>}
+  <dialog ref={dlg} aria-labelledby="pause-title" onCancel={e=>{e.preventDefault();open(null)}}><div className="dialoghead"><h2 id="pause-title">잠시 쉬어가기</h2><button onClick={()=>open(null)} aria-label="닫기"><Icon name="close"/></button></div>
+   <p>{day}일차 {clock} · {weathers[s.weather]} · {s.region}</p><ul><li><b>이동</b> 방향키·WASD 또는 조이스틱</li><li><b>달리기</b> Shift 또는 달리기 버튼</li><li><b>점프</b> Space · 낮은 바위를 뛰어넘어요</li><li><b>물기</b> F · 먹이를 먹거나 나무를 물어요. 나무가 쓰러지면 떨어진 조각도 물기로 주워요.</li><li><b>둥지</b> B · 가지 5개로 지어요. 둥지 옆에서 가지나 나무 조각을 하나씩 보태면 더 크게 자라요.</li><li><b>둘러보기</b> 화면 드래그 · Q/E · 휠</li></ul><p>걸어도 달려도 체력은 그대로예요. 큰비로 물에 잠기면 높은 곳으로 가세요. 사냥꾼이 다가오면 둥지에 웅크리거나 나무 뒤로 숨으세요.</p>
+   <button className="resume" onClick={()=>open(null)}><Icon name="play" size={16}/>탐험 계속하기</button></dialog></main>
 }
+export default function Home(){const [run,setRun]=useState(0);const restart=useCallback(()=>setRun(n=>n+1),[]);return <Game key={run} onRestart={restart}/>}
